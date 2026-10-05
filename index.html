@@ -473,22 +473,24 @@ function openWhatsApp() {
     showToast("💬 হোয়াটসঅ্যাপ খোলা হচ্ছে...");
 }
 
+const SHARE_URL = "https://raidighi-ccc.vercel.app/";   // <-- ekhane tomar pochhondo-moto link dao
+
 function doShare() {
     const shareData = {
         title: 'Raidighi CCC',
         text: 'Raidighi CCC Portal — শেয়ার করুন!',
-        url: window.location.href
+        url: SHARE_URL
     };
     if (navigator.share) {
         navigator.share(shareData).catch(() => {});
     } else if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(window.location.href).then(() => {
+        navigator.clipboard.writeText(SHARE_URL).then(() => {
             showToast('🔗 Link copied to clipboard!');
         }).catch(() => {
-            showToast('📋 Link: ' + window.location.href);
+            showToast('📋 Link: ' + SHARE_URL);
         });
     } else {
-        showToast('📋 Link: ' + window.location.href);
+        showToast('📋 Link: ' + SHARE_URL);
     }
 }
 
