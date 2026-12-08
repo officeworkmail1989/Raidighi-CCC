@@ -205,17 +205,27 @@
         #notif-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
         @keyframes blink { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:0.25;transform:scale(0.8)} }
 
-        /* ── UPDATE NOTIFICATION DOT ON RESET BUTTON ── */
-        #reset-btn { position: relative; }
-        #reset-btn.has-update::after {
-            content: ""; position: absolute; top: -3px; right: -3px;
-            width: 12px; height: 12px; border-radius: 50%;
-            background: #ff3b30; border: 2px solid #0e3b32;
-            animation: blink 1.2s ease-in-out infinite;
+        /* ── UPDATE BANNER (উপরে) + NOTIFICATION BUTTON ── */
+        #update-banner {
+            display: none;
+            position: fixed; top: 66px; left: 50%;
+            transform: translateX(-50%);
+            width: calc(100% - 28px); max-width: 420px;
+            background: #fff;
+            border-radius: 18px;
+            border: 1px solid rgba(244,168,29,0.55);
+            box-shadow: 0 14px 40px rgba(0,0,0,0.22);
+            padding: 16px; z-index: 9995;
         }
-        #reset-btn.has-update { animation: nudge 2.4s ease-in-out infinite; }
-        @keyframes nudge { 0%,86%,100%{transform:rotate(0)} 90%{transform:rotate(-14deg)} 94%{transform:rotate(14deg)} 98%{transform:rotate(-8deg)} }
-        @media (prefers-reduced-motion: reduce) { #reset-btn.has-update, #reset-btn.has-update::after { animation: none; } }
+        #update-banner.show { display: block; animation: dropIn 0.5s cubic-bezier(0.16,1,0.3,1); }
+        [data-theme="dark"] #update-banner { background: #13241f; border-color: rgba(244,168,29,0.5); }
+        @keyframes dropIn { from{transform:translate(-50%,-30px);opacity:0} to{transform:translate(-50%,0);opacity:1} }
+        #notif-btn { position: relative; }
+        #notif-btn.on::after {
+            content: ""; position: absolute; top: 4px; right: 5px;
+            width: 8px; height: 8px; border-radius: 50%;
+            background: #00b894; border: 1.5px solid #0e3b32;
+        }
     </style>
 </head>
 <body>
@@ -245,6 +255,9 @@
             </svg>
         </div>
 
+        <!-- Notification Button -->
+        <div class="top-btn" id="notif-btn" role="button" tabindex="0" onclick="enableNotifications()" title="আপডেট নোটিফিকেশন চালু করুন" style="font-size: 15px;">🔔</div>
+
         <!-- Share Button -->
         <div class="top-btn" onclick="doShare()" title="শেয়ার করুন" style="font-size: 15px;">🔗</div>
 
@@ -268,6 +281,21 @@
 
     <!-- Notification Toast -->
     <div id="notif-toast" role="status" aria-live="polite"></div>
+
+    <!-- Update Banner -->
+    <div id="update-banner" role="status" aria-live="polite">
+        <div class="ib-row">
+            <div class="ib-icon">🔔</div>
+            <div>
+                <div class="ib-title">নতুন আপডেট এসেছে</div>
+                <div class="ib-desc">সর্বশেষ সংস্করণ পেতে এখনই আপডেট করুন।</div>
+            </div>
+        </div>
+        <div class="ib-btns">
+            <button class="ib-btn ib-later" onclick="dismissUpdate()">পরে</button>
+            <button class="ib-btn ib-now" id="update-now" onclick="applyUpdate()">আপডেট করুন</button>
+        </div>
+    </div>
 
     <!-- Install Banner -->
     <div id="install-banner">
@@ -307,17 +335,93 @@
 </div>
 
 <script>
-/* ── SERVICE WORKER ── */
+/* ── SERVICE WORKER + UPDATE DETECTION ── */
+let _newWorker = null;
+let _refreshing = false;
+
+function showUpdateBanner(worker) {
+    _newWorker = worker;
+    if (sessionStorage.getItem('update_dismissed') === worker.scriptURL + '|' + worker.state) return;
+    document.getElementById('update-banner').classList.add('show');
+}
+function dismissUpdate() {
+    document.getElementById('update-banner').classList.remove('show');
+    sessionStorage.setItem('update_dismissed', _newWorker ? _newWorker.scriptURL + '|' + _newWorker.state : '1');
+}
+function applyUpdate() {
+    const btn = document.getElementById('update-now');
+    btn.textContent = 'আপডেট হচ্ছে…';
+    btn.disabled = true;
+    if (_newWorker) _newWorker.postMessage({ type: 'SKIP_WAITING' });
+    else location.reload();
+}
+
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js')
+        navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
             .then(reg => {
                 console.log('[PWA] SW registered');
                 window._swReg = reg;
+
+                // অ্যাপ খোলার আগেই আপডেট waiting-এ থাকলে
+                if (reg.waiting && navigator.serviceWorker.controller) showUpdateBanner(reg.waiting);
+
+                // নতুন সংস্করণ পাওয়া গেলে
+                reg.addEventListener('updatefound', () => {
+                    const w = reg.installing;
+                    if (!w) return;
+                    w.addEventListener('statechange', () => {
+                        if (w.state === 'installed' && navigator.serviceWorker.controller) showUpdateBanner(w);
+                    });
+                });
+
+                // নিয়মিত আপডেট চেক: প্রতি ৩০ মিনিটে + অ্যাপে ফিরে এলে
+                const check = () => reg.update().catch(() => {});
+                setInterval(check, 30 * 60 * 1000);
+                document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+                window.addEventListener('online', check);
+
+                // Chrome (installed app): ব্যাকগ্রাউন্ডে আপডেট চেক
+                if ('Notification' in window && Notification.permission === 'granted') registerPeriodicCheck(reg);
             })
             .catch(e => console.warn('[PWA] SW failed:', e));
     });
+
+    // নতুন SW চালু হলে একবার রিলোড
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (_refreshing) return;
+        _refreshing = true;
+        location.reload();
+    });
 }
+
+async function registerPeriodicCheck(reg) {
+    try {
+        if ('periodicSync' in reg) await reg.periodicSync.register('check-update', { minInterval: 6 * 60 * 60 * 1000 });
+    } catch (_) {}
+}
+
+/* ── NOTIFICATION PERMISSION ── */
+const notifBtn = document.getElementById('notif-btn');
+function refreshNotifBtn() {
+    const on = ('Notification' in window) && Notification.permission === 'granted';
+    notifBtn.classList.toggle('on', on);
+}
+async function enableNotifications() {
+    if (!('Notification' in window)) {
+        showToast('এই ব্রাউজারে নোটিফিকেশন সাপোর্ট নেই। অ্যাপটি হোম স্ক্রিনে ইনস্টল করে আবার চেষ্টা করুন।');
+        return;
+    }
+    if (Notification.permission === 'granted') { showToast('🔔 আপডেট নোটিফিকেশন চালু আছে'); return; }
+    if (Notification.permission === 'denied')  { showToast('নোটিফিকেশন বন্ধ করা আছে। ব্রাউজার/অ্যাপ সেটিংস থেকে চালু করুন।'); return; }
+    const res = await Notification.requestPermission();
+    refreshNotifBtn();
+    if (res === 'granted') {
+        showToast('🔔 Notification চালু হয়েছে!');
+        if (window._swReg) registerPeriodicCheck(window._swReg);
+    }
+}
+refreshNotifBtn();
 
 const GOOGLE_CLIENT_ID = "93037108472-dtqhchi63i06k7d8gst8mr1puep3c61t.apps.googleusercontent.com";
 // আপনার Raidighi CCC এর ডিপ্লয় করা Google Apps Script Exec URL দিন:
@@ -438,6 +542,7 @@ async function hardReset() {
     resetBtn.style.pointerEvents = 'none';
     resetBtn.textContent = '⏳';
     showToast('♻️ রিসেট হচ্ছে…');
+    _refreshing = true;   // reset নিজেই রিলোড করবে
 
     try {
         // 1) Clear all local settings/data
@@ -549,43 +654,6 @@ function triggerInstall() {
 window.addEventListener('appinstalled', () => {
     localStorage.setItem('pwa_installed', 'true'); dismissBanner();
 });
-
-/* ── UPDATE AVAILABLE NOTIFICATION (dot on reset button) ── */
-(function () {
-    if (!('serviceWorker' in navigator)) return;
-    const btn = document.getElementById('reset-btn');
-    const hadController = !!navigator.serviceWorker.controller; // false on very first install
-    let notified = false;
-
-    function announceUpdate() {
-        if (notified) return;
-        notified = true;
-        btn.classList.add('has-update');
-        showToast('🔔 নতুন আপডেট এসেছে — ♻️ বোতামে চাপ দিন');
-    }
-
-    // New service worker took over while the app was already controlled by an old one
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) announceUpdate(); });
-
-    function watch(reg) {
-        if (!reg) return;
-        if (reg.waiting && hadController) announceUpdate();
-        reg.addEventListener('updatefound', () => {
-            const nw = reg.installing;
-            if (!nw) return;
-            nw.addEventListener('statechange', () => {
-                if (nw.state === 'installed' && navigator.serviceWorker.controller) announceUpdate();
-            });
-        });
-        const check = () => { if (navigator.onLine) reg.update().catch(() => {}); };
-        check();
-        setInterval(check, 30 * 60 * 1000);
-        document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
-    }
-
-    navigator.serviceWorker.ready.then(watch).catch(() => {});
-    btn.addEventListener('click', () => btn.classList.remove('has-update'));
-})();
 </script>
 </body>
 </html>
