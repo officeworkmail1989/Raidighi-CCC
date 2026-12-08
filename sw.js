@@ -5,7 +5,7 @@
      ব্যবহারকারী পরের বার অ্যাপ খুললে (বা অ্যাপ খোলা থাকলে কিছুক্ষণের মধ্যে)
      "নতুন আপডেট এসেছে" নোটিফিকেশন ও আপডেট বাটন পাবে।
    ─────────────────────────────────────────────────────────── */
-const VERSION    = '2026.12.08-1';
+const VERSION    = '2026.12.08-2';
 const CACHE_NAME = 'raidighi-ccc-' + VERSION;
 const ICON = 'https://cdn.aptoide.com/imgs/4/d/8/4d8c88cd950685bd2cf5aa33484f16a8_icon.png';
 const ASSETS = [
