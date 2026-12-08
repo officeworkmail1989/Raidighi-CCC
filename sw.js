@@ -1,5 +1,17 @@
-const CACHE_NAME = 'raidighi-ccc-v8';
-const ASSETS = ['index.html', 'manifest.json', 'offline.html'];
+/* ───────────────────────────────────────────────────────────
+   Raidighi CCC — Service Worker
+
+   ★ নতুন আপডেট দিলে শুধু নিচের VERSION বদলান (যেমন '2026.12.08-2')।
+     ব্যবহারকারী পরের বার অ্যাপ খুললে (বা অ্যাপ খোলা থাকলে কিছুক্ষণের মধ্যে)
+     "নতুন আপডেট এসেছে" নোটিফিকেশন ও আপডেট বাটন পাবে।
+   ─────────────────────────────────────────────────────────── */
+const VERSION    = '2026.12.08-1';
+const CACHE_NAME = 'raidighi-ccc-' + VERSION;
+const ICON = 'https://cdn.aptoide.com/imgs/4/d/8/4d8c88cd950685bd2cf5aa33484f16a8_icon.png';
+const ASSETS = [
+    './index.html',
+    './manifest.json'
+];
 
 const OFFLINE_HTML = `<!DOCTYPE html>
 <html lang="bn">
@@ -24,18 +36,39 @@ const OFFLINE_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
+/* ── INSTALL ── */
 self.addEventListener('install', e => {
-    e.waitUntil(
-        caches.open(CACHE_NAME).then(async cache => {
-            const offlineBlob = new Blob([OFFLINE_HTML], { type: 'text/html' });
-            const offlineResp = new Response(offlineBlob, { headers: { 'Content-Type': 'text/html' } });
-            await cache.put('offline.html', offlineResp);
-            try { await cache.addAll(['index.html', 'manifest.json']); } catch(e) {}
-        })
-    );
-    self.skipWaiting();
+    const isUpdate = !!self.registration.active;   // আগে থেকে কোনো SW চালু থাকলে এটা আপডেট
+
+    e.waitUntil((async () => {
+        const cache = await caches.open(CACHE_NAME);
+        await cache.put('offline.html', new Response(OFFLINE_HTML, {
+            headers: { 'Content-Type': 'text/html; charset=utf-8' }
+        }));
+        // একটা ফাইল না পেলেও যেন বাকিগুলো cache হয়
+        await Promise.all(ASSETS.map(url =>
+            cache.add(new Request(url, { cache: 'reload' })).catch(() => {})
+        ));
+
+        // আপডেট এলে সিস্টেম নোটিফিকেশন (permission দেওয়া থাকলে)
+        if (isUpdate) {
+            try {
+                await self.registration.showNotification('নতুন আপডেট এসেছে 🔔', {
+                    body: 'Raidighi CCC-এর নতুন সংস্করণ তৈরি। ট্যাপ করে আপডেট করুন।',
+                    icon: ICON,
+                    badge: ICON,
+                    tag: 'app-update',
+                    renotify: true,
+                    vibrate: [200, 100, 200],
+                    data: { url: self.registration.scope, update: true }
+                });
+            } catch (_) { /* permission নেই — অ্যাপের ভেতরের ব্যানার দেখাবে */ }
+        }
+    })());
+    // skipWaiting এখানে নেই: ব্যবহারকারী "আপডেট করুন" চাপলে page থেকে মেসেজ আসবে
 });
 
+/* ── ACTIVATE ── */
 self.addEventListener('activate', e => {
     e.waitUntil(
         caches.keys()
@@ -44,27 +77,54 @@ self.addEventListener('activate', e => {
     );
 });
 
-self.addEventListener('fetch', e => {
-    if (e.request.method !== 'GET') return;
-    const url = new URL(e.request.url);
+/* ── MESSAGES FROM PAGE ── */
+self.addEventListener('message', e => {
+    const msg = e.data || {};
+    if (msg.type === 'SKIP_WAITING') self.skipWaiting();
+    if (msg.type === 'GET_VERSION' && e.source) e.source.postMessage({ type: 'VERSION', version: VERSION });
+});
 
-    if (url.origin === self.location.origin) {
-        e.respondWith(
-            caches.match(e.request)
-                .then(cached => cached || fetch(e.request)
-                    .then(resp => {
-                        const clone = resp.clone();
-                        caches.open(CACHE_NAME).then(c => c.put(e.request, clone));
-                        return resp;
-                    })
-                    .catch(() => caches.match('offline.html'))
-                )
-        );
-    } else {
-        e.respondWith(
-            fetch(e.request).catch(() => caches.match('offline.html'))
-        );
+/* ── FETCH ── */
+self.addEventListener('fetch', e => {
+    const req = e.request;
+    if (req.method !== 'GET') return;
+    const url = new URL(req.url);
+    if (url.origin !== self.location.origin) return;   // বাইরের রিসোর্স সরাসরি network-এ
+
+    // HTML / পেজ: আগে network (সবসময় লেটেস্ট), না পেলে cache, তাও না পেলে offline পেজ
+    if (req.mode === 'navigate' || req.destination === 'document') {
+        e.respondWith((async () => {
+            try {
+                const fresh = await fetch(req);
+                const copy = fresh.clone();
+                caches.open(CACHE_NAME).then(c => c.put(req, copy));
+                return fresh;
+            } catch (_) {
+                return (await caches.match(req, { ignoreSearch: true }))
+                    || (await caches.match('./index.html'))
+                    || (await caches.match('offline.html'));
+            }
+        })());
+        return;
     }
+
+    // বাকি ফাইল (আইকন, manifest): cache থেকে দেখাও, পেছনে নতুন করে আনো
+    e.respondWith((async () => {
+        const cached = await caches.match(req);
+        const refresh = fetch(req).then(resp => {
+            if (resp && resp.ok) {
+                const copy = resp.clone();
+                caches.open(CACHE_NAME).then(c => c.put(req, copy));
+            }
+            return resp;
+        }).catch(() => null);
+        return cached || (await refresh) || Response.error();
+    })());
+});
+
+/* ── BACKGROUND UPDATE CHECK (Chrome/Android installed app) ── */
+self.addEventListener('periodicsync', e => {
+    if (e.tag === 'check-update') e.waitUntil(self.registration.update());
 });
 
 /* ── PUSH NOTIFICATIONS ── */
@@ -83,11 +143,11 @@ self.addEventListener('push', e => {
 
 self.addEventListener('notificationclick', e => {
     e.notification.close();
-    const target = e.notification.data && e.notification.data.url ? e.notification.data.url : '/';
+    const target = (e.notification.data && e.notification.data.url) || self.registration.scope;
     e.waitUntil(
         clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
-            for (const client of list) {
-                if (client.url === target && 'focus' in client) return client.focus();
+            for (const c of list) {
+                if ('focus' in c) return c.focus();
             }
             if (clients.openWindow) return clients.openWindow(target);
         })
